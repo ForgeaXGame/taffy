@@ -4,7 +4,7 @@
 
 use taffy::geometry::Point;
 use taffy::prelude::*;
-use taffy::style::{BoxSizing, Display, Overflow};
+use taffy::style::{BoxSizing, Direction, Display, Overflow};
 use taffy_test_helpers::{new_test_tree, test_measure_function, TestNodeContext};
 
 const CONTENT: f32 = 1000.0;
@@ -73,6 +73,49 @@ fn scroll_height_is_the_content_beyond_the_padding_box() {
             let padding_box = CONTAINER - top - bottom;
 
             assert_eq!(layout.scroll_height(), CONTENT - padding_box, "{display:?} with border {top}/{bottom}",);
+        }
+    }
+}
+
+#[test]
+fn overflowing_flex_cross_axis_auto_margins_preserve_the_scrollable_start() {
+    for (flex_direction, direction, expected_start) in [
+        (FlexDirection::Row, Direction::Ltr, 0.0),
+        (FlexDirection::Column, Direction::Ltr, 0.0),
+        (FlexDirection::Column, Direction::Rtl, -50.0),
+    ] {
+        let mut tree = new_test_tree();
+        let child = tree
+            .new_leaf(Style {
+                size: Size { width: length(350.0), height: length(350.0) },
+                flex_shrink: 0.0,
+                margin: Rect::auto(),
+                ..Default::default()
+            })
+            .unwrap();
+        let container = tree
+            .new_with_children(
+                Style {
+                    display: Display::Flex,
+                    flex_direction,
+                    direction,
+                    size: Size { width: length(300.0), height: length(300.0) },
+                    overflow: Point { x: Overflow::Hidden, y: Overflow::Hidden },
+                    ..Default::default()
+                },
+                &[child],
+            )
+            .unwrap();
+
+        tree.compute_layout(container, Size::MAX_CONTENT).unwrap();
+        let child = tree.layout(child).unwrap();
+        let container = tree.layout(container).unwrap();
+        if flex_direction == FlexDirection::Row {
+            assert_eq!(child.location.y, expected_start);
+            assert_eq!(container.scroll_height(), 50.0);
+        } else {
+            assert_eq!(child.location.x, expected_start);
+            assert_eq!(container.scroll_width(), 50.0);
         }
     }
 }

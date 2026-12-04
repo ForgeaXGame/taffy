@@ -2307,6 +2307,7 @@ fn distribute_remaining_free_space(flex_lines: &mut [FlexLine], constants: &Algo
 ///     Set the opposite margin so that the outer cross size of the item equals the cross size of its flex line.
 #[inline]
 fn resolve_cross_axis_auto_margins(flex_lines: &mut [FlexLine], constants: &AlgoConstants) {
+    let cross_start_is_right = constants.is_column && constants.layout_direction.is_rtl();
     for line in flex_lines {
         let line_cross_size = line.cross_size;
         let max_baseline: f32 = line.items.iter_mut().map(|child| child.baseline).fold(0.0, |acc, x| acc.max(x));
@@ -2319,26 +2320,34 @@ fn resolve_cross_axis_auto_margins(flex_lines: &mut [FlexLine], constants: &Algo
 
         for child in line.items.iter_mut() {
             let free_space = line_cross_size - child.outer_target_size.cross(constants.dir);
+            let auto_start = child.margin_is_auto.cross_start(constants.dir);
+            let auto_end = child.margin_is_auto.cross_end(constants.dir);
+            // Auto margins distribute positive space. An overflowing item instead
+            // starts at the logical start edge and overflows toward the end.
+            let auto_space = free_space.max(0.0);
+            if (auto_start || auto_end) && cross_start_is_right {
+                child.offset_cross = free_space.min(0.0);
+            }
 
-            if child.margin_is_auto.cross_start(constants.dir) && child.margin_is_auto.cross_end(constants.dir) {
+            if auto_start && auto_end {
                 if constants.is_row {
-                    child.margin.top = free_space / 2.0;
-                    child.margin.bottom = free_space / 2.0;
+                    child.margin.top = auto_space / 2.0;
+                    child.margin.bottom = auto_space / 2.0;
                 } else {
-                    child.margin.left = free_space / 2.0;
-                    child.margin.right = free_space / 2.0;
+                    child.margin.left = auto_space / 2.0;
+                    child.margin.right = auto_space / 2.0;
                 }
-            } else if child.margin_is_auto.cross_start(constants.dir) {
+            } else if auto_start {
                 if constants.is_row {
-                    child.margin.top = free_space;
+                    child.margin.top = auto_space;
                 } else {
-                    child.margin.left = free_space;
+                    child.margin.left = auto_space;
                 }
-            } else if child.margin_is_auto.cross_end(constants.dir) {
+            } else if auto_end {
                 if constants.is_row {
-                    child.margin.bottom = free_space;
+                    child.margin.bottom = auto_space;
                 } else {
-                    child.margin.right = free_space;
+                    child.margin.right = auto_space;
                 }
             } else {
                 // 14. Align all flex items along the cross-axis.
