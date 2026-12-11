@@ -830,4 +830,33 @@ mod test {
             assert_eq!(actual.max_track_sizing_function, max, "Track {idx} (0-based index)");
         }
     }
+
+    #[cfg(feature = "calc")]
+    #[test]
+    fn auto_fit_repeat_accepts_calc_min_track_sizing_function() {
+        // Represents `repeat(auto-fit, minmax(min(100%, 240px), 1fr))` in a 800px container with 10px gap.
+        let calc_ptr = 0x1000usize as *const ();
+        let track: TrackSizingFunction =
+            minmax(MinTrackSizingFunction::calc(calc_ptr), MaxTrackSizingFunction::from_fr(1.0));
+        assert!(track.has_fixed_component());
+        let style: Style<DefaultCheapStr> = Style {
+            display: Display::Grid,
+            gap: Size { width: length(10.0), height: length(0.0) },
+            grid_template_columns: vec![repeat(RepetitionCount::AutoFit, vec![track])],
+            ..Default::default()
+        };
+        let (auto_rep, count) = compute_explicit_grid_size_in_axis(
+            &style,
+            Some(800.0),
+            AutoRepeatStrategy::MaxRepetitionsThatDoNotOverflow,
+            |ptr, basis| {
+                assert_eq!(ptr, calc_ptr);
+                basis.min(240.0)
+            },
+            AbsoluteAxis::Horizontal,
+        );
+        // floor((800 + 10) / (240 + 10)) = 3 columns
+        assert_eq!(auto_rep, 3);
+        assert_eq!(count, 3);
+    }
 }

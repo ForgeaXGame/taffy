@@ -465,9 +465,34 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // TODO implement once (if ever) we support visibility:collapse
 
+    // 15 (early). Determine the flex container’s used cross size.
+    // Step 15 depends only on `flex_lines[..].cross_size` (finalized in Step 9) and container bounds.
+    // Computing it before Step 11 lets auto-width column flex containers expose their definite
+    // inner inline size to percentage cross-axis sizes on flex items (CSS Sizing 3 §5.2.1 / Flexbox §9.8)
+    // and lets `RunMode::ComputeSize` return without unnecessary final-pass work.
+    debug_log!("determine_container_cross_size");
+    let total_line_cross_size = determine_container_cross_size(&flex_lines, known_dimensions, &mut constants);
+
+    // We have the container size.
+    // If our caller does not care about performing layout we are done now.
+    if run_mode == RunMode::ComputeSize {
+        return LayoutOutput::from_outer_size(constants.container_size);
+    }
+
+    // For a column flex container whose inline size (cross axis) was originally indefinite
+    // (`width: auto`), the container's used inner inline size is now determined and definite for
+    // resolving percentage inline sizes (`width`, `min-width`, `max-width`, padding, border, margin)
+    // on flex items and their descendants during final layout. Row flex containers with `height: auto`
+    // keep an indefinite block size per CSS 2.1 §10.5.
+    let column_cross_became_definite = constants.is_column && constants.node_inner_size.width.is_none();
+    if column_cross_became_definite {
+        constants.node_inner_size.width = Some(constants.inner_container_size.width);
+        constants.node_outer_size.width = Some(constants.container_size.width);
+    }
+
     // 11. Determine the used cross size of each flex item.
     debug_log!("determine_used_cross_size");
-    determine_used_cross_size(tree, &mut flex_lines, &constants);
+    determine_used_cross_size(tree, &mut flex_lines, &constants, column_cross_became_definite);
 
     // 9.5. Main-Axis Alignment
 
@@ -480,16 +505,6 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // 13. Resolve cross-axis auto margins (also includes 14).
     debug_log!("resolve_cross_axis_auto_margins");
     resolve_cross_axis_auto_margins(&mut flex_lines, &constants);
-
-    // 15. Determine the flex container’s used cross size.
-    debug_log!("determine_container_cross_size");
-    let total_line_cross_size = determine_container_cross_size(&flex_lines, known_dimensions, &mut constants);
-
-    // We have the container size.
-    // If our caller does not care about performing layout we are done now.
-    if run_mode == RunMode::ComputeSize {
-        return LayoutOutput::from_outer_size(constants.container_size);
-    }
 
     // 16. Align all flex lines per align-content.
     debug_log!("align_flex_lines_per_align_content");
@@ -2169,18 +2184,84 @@ fn determine_used_cross_size(
     tree: &impl LayoutFlexboxContainer,
     flex_lines: &mut [FlexLine],
     constants: &AlgoConstants,
+    column_cross_became_definite: bool,
 ) {
     for line in flex_lines {
         let line_cross_size = line.cross_size;
 
         for child in line.items.iter_mut() {
             let child_style = tree.get_flexbox_child_style(child.node);
+            let mut resolved_cross_override: Option<f32> = None;
+
+            if column_cross_became_definite {
+                // Re-resolve percentage inline-axis properties now that the column flex
+                // container's inner width is definite.
+                let padding = child_style
+                    .padding()
+                    .resolve_or_zero(constants.node_inner_size.width, |val, basis| tree.calc(val, basis));
+                let border = child_style
+                    .border()
+                    .resolve_or_zero(constants.node_inner_size.width, |val, basis| tree.calc(val, basis));
+                let pb_sum = (padding + border).sum_axes();
+                let box_sizing_adjustment =
+                    if child_style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
+
+                child.padding = padding;
+                child.border = border;
+                let resolved_margin = child_style
+                    .margin()
+                    .resolve_or_zero(constants.node_inner_size.width, |val, basis| tree.calc(val, basis));
+                if !child.margin_is_auto.left {
+                    child.margin.left = resolved_margin.left;
+                }
+                if !child.margin_is_auto.right {
+                    child.margin.right = resolved_margin.right;
+                }
+                if !child.margin_is_auto.top {
+                    child.margin.top = resolved_margin.top;
+                }
+                if !child.margin_is_auto.bottom {
+                    child.margin.bottom = resolved_margin.bottom;
+                }
+
+                let resolved_min = child_style
+                    .min_size()
+                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
+                    .maybe_add(box_sizing_adjustment);
+                let resolved_max = child_style
+                    .max_size()
+                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
+                    .maybe_add(box_sizing_adjustment);
+                child.min_size.width = resolved_min.width;
+                child.max_size.width = resolved_max.width;
+
+                let transferred_min_cross = child.min_size.maybe_apply_aspect_ratio(child.aspect_ratio).width;
+                let transferred_max_cross = child.max_size.maybe_apply_aspect_ratio(child.aspect_ratio).width;
+
+                if child.size.width.is_none() {
+                    let resolved_size_w = child_style
+                        .size()
+                        .width
+                        .maybe_resolve(constants.node_inner_size.width, |val, basis| tree.calc(val, basis))
+                        .maybe_add(box_sizing_adjustment.width);
+                    if let Some(w) = resolved_size_w {
+                        child.size.width = Some(w);
+                        resolved_cross_override = Some(
+                            w.maybe_clamp(transferred_min_cross, transferred_max_cross)
+                                .max(pb_sum.width),
+                        );
+                    }
+                }
+            }
+
             // A cross size of `stretch` stretches to the flex line like align-self: stretch
             // (but regardless of the alignment style)
             let cross_is_stretch = child.size_style.cross(constants.dir).is_stretch();
             child.target_size.set_cross(
                 constants.dir,
-                if !child.margin_is_auto.cross_start(constants.dir)
+                if let Some(resolved_cross) = resolved_cross_override {
+                    resolved_cross
+                } else if !child.margin_is_auto.cross_start(constants.dir)
                     && !child.margin_is_auto.cross_end(constants.dir)
                     && (cross_is_stretch
                         || (child.align_self == AlignSelf::STRETCH
@@ -2210,6 +2291,15 @@ fn determine_used_cross_size(
                         child.min_size.cross(constants.dir),
                         max_size_ignoring_aspect_ratio.cross(constants.dir),
                     )
+                } else if column_cross_became_definite {
+                    let transferred_min_cross = child.min_size.maybe_apply_aspect_ratio(child.aspect_ratio).width;
+                    let transferred_max_cross = child.max_size.maybe_apply_aspect_ratio(child.aspect_ratio).width;
+                    let pb_w = (child.padding + child.border).horizontal_axis_sum();
+                    child
+                        .hypothetical_inner_size
+                        .cross(constants.dir)
+                        .maybe_clamp(transferred_min_cross, transferred_max_cross)
+                        .max(pb_w)
                 } else {
                     child.hypothetical_inner_size.cross(constants.dir)
                 },

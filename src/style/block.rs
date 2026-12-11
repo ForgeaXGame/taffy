@@ -33,6 +33,13 @@ pub trait BlockItemStyle: CoreStyle {
         false
     }
 
+    /// Whether an `auto` inline size of this block-level item resolves to `fit-content`
+    /// rather than stretching to the containing block (e.g. HTML `<button>` per HTML §15.5.4).
+    #[inline(always)]
+    fn is_fit_content_in_block(&self) -> bool {
+        false
+    }
+
     /// How an out-of-flow (absolutely positioned) child is aligned in the block axis of its
     /// static-position rectangle (`align-self`). `None` corresponds to `normal`/`auto`.
     #[inline(always)]
