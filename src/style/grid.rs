@@ -1494,9 +1494,22 @@ impl TrackSizingFunction {
     pub fn max_sizing_function(&self) -> MaxTrackSizingFunction {
         self.max
     }
-    /// Determine whether at least one of the components ("min" and "max") are fixed sizing function
+    /// Determine whether at least one of the components ("min" and "max") is a fixed sizing function.
+    ///
+    /// Per CSS Grid Level 1 §7.2.3.2, a `<fixed-breadth>` is `<length-percentage>`, which includes
+    /// plain `calc()` / `min()` / `max()` / `clamp()` expressions (e.g. `minmax(min(100%, 540px), 1fr)`).
     pub fn has_fixed_component(&self) -> bool {
-        self.min.0.is_length_or_percentage() || self.max.0.is_length_or_percentage()
+        let is_fixed = |len: CompactLength| {
+            #[cfg(feature = "calc")]
+            {
+                len.is_length_or_percentage() || len.is_plain_calc()
+            }
+            #[cfg(not(feature = "calc"))]
+            {
+                len.is_length_or_percentage()
+            }
+        };
+        is_fixed(self.min.0) || is_fixed(self.max.0)
     }
 }
 impl TaffyAuto for TrackSizingFunction {

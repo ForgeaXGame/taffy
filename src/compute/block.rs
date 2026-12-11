@@ -302,6 +302,10 @@ struct BlockItem {
     /// being stretch-sized <https://www.w3.org/TR/CSS22/visudet.html#block-replaced-width>
     is_compressible_replaced: bool,
 
+    /// Whether an `auto` inline size resolves to `fit-content` rather than stretching to the
+    /// containing block (e.g. HTML `<button>` per HTML §15.5.4 / Blink `SizesLogicalWidthToFitContent`).
+    is_fit_content: bool,
+
     /// Whether the child is a non-independent block or inline node
     is_in_same_bfc: bool,
 
@@ -914,11 +918,13 @@ fn generate_item_list(
             let is_block = child_style.is_block();
             let is_table = child_style.is_table();
             let is_compressible_replaced = child_style.is_compressible_replaced();
+            let is_fit_content = child_style.is_fit_content_in_block();
             let is_scroll_container = overflow.x.is_scroll_container() || overflow.y.is_scroll_container();
             let contain = child_style.contain();
 
             let is_in_same_bfc: bool = is_block
                 && !is_table
+                && !is_fit_content
                 && !position.is_out_of_flow()
                 && is_not_floated
                 && !is_scroll_container
@@ -930,6 +936,7 @@ fn generate_item_list(
                 order: order as u32,
                 is_table,
                 is_compressible_replaced,
+                is_fit_content,
                 is_in_same_bfc,
                 #[cfg(feature = "float_layout")]
                 float,
@@ -1361,9 +1368,12 @@ fn perform_final_layout_on_in_flow_children(
             let known_dimensions = if (item.is_table || item.is_compressible_replaced) && !is_stretch {
                 Size::NONE
             } else {
-                // The automatic width of a block-level box whose `justify-self` is neither `normal` nor `stretch`
-                // is equivalent to `fit-content` rather than `stretch`
-                let width_style = if non_stretch_justify_self.is_some() && item.size_style.width.is_auto() {
+                // The automatic width of a block-level box whose `justify-self` is neither `normal` nor `stretch`,
+                // or of an intrinsic fit-content block item such as `<button>`, is equivalent to `fit-content`
+                // rather than `stretch`.
+                let width_style = if (non_stretch_justify_self.is_some() || item.is_fit_content)
+                    && item.size_style.width.is_auto()
+                {
                     Dimension::fit_content()
                 } else {
                     item.size_style.width
